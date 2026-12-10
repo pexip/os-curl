@@ -1,0 +1,42 @@
+commit aec9e6d608e44572bd05b4450cb38ce50a6ce195
+Author: Oliver Roberts <oliver@futaura.co.uk>
+Date:   Sun Nov 15 16:29:06 2026 +0000
+
+    openssl: use X509_get0_pubkey(), not X509_get_pubkey()
+    
+    X509_get_pubkey() was deprecated in OpenSSL 4.0, so we should be
+    using X509_get0_pubkey() instead.
+    
+    Bug: https://github.com/jens-maus/amissl/issues/129
+    Closes #23964
+
+--- a/lib/vtls/openssl.c
++++ b/lib/vtls/openssl.c
+@@ -497,7 +497,7 @@
+     if(result)
+       break;
+ 
+-    pubkey = X509_get_pubkey(x);
++    pubkey = X509_get0_pubkey(x);
+     if(!pubkey)
+       infof(data, "   Unable to load public key");
+     else {
+@@ -622,7 +622,6 @@
+         break;
+       }
+       }
+-      EVP_PKEY_free(pubkey);
+     }
+ 
+     if(!result && psig) {
+@@ -1730,6 +1729,10 @@
+       EVP_PKEY_free(pktmp);
+     }
+ 
++    if(x509)
++      EVP_PKEY_copy_parameters(X509_get0_pubkey(x509),
++                               SSL_get_privatekey(ssl));
++
+ #if !defined(OPENSSL_NO_RSA) && !defined(OPENSSL_IS_BORINGSSL) &&       \
+   !defined(OPENSSL_NO_DEPRECATED_3_0)
+     {

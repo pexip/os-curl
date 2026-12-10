@@ -1,0 +1,136 @@
+commit 978cce12adb7251b48a9dfa03a817df83f15cfaf
+Author: Marcel Raad <Marcel.Raad@teamviewer.com>
+Date:   Wed Sep 30 11:56:22 2026 +0200
+
+    openssl: fix OpenSSL v4.1 no-deprecated build
+    
+    - Replace calls to ASN1_STRING_length with ASN1_STRING_get_length.
+    
+    - For versions of OpenSSL < 4.1, add a wrapper function
+      ASN1_STRING_get_length that calls ASN1_STRING_length.
+    
+    `ASN1_STRING_length` has been replaced by `ASN1_STRING_get_length` in
+    the OpenSSL v4.1 API, which now returns `size_t` instead of `int`.
+    
+    Closes https://github.com/curl/curl/pull/23215
+
+--- curl.orig/lib/vtls/openssl.c
++++ curl/lib/vtls/openssl.c
+@@ -273,6 +273,14 @@ typedef unsigned long sslerr_t;
+ 
+ static CURLcode ossl_certchain(struct Curl_easy *data, SSL *ssl);
+ 
++#if OPENSSL_VERSION_NUMBER < 0x40100000L
++static size_t ASN1_STRING_get_length(const ASN1_STRING *str)
++{
++   const int length = ASN1_STRING_length(str);
++   return length >= 0 ? (size_t)length : 0;
++}
++#endif
++
+ static CURLcode push_certinfo(struct Curl_easy *data,
+                               BIO *mem, const char *label, int num)
+   WARN_UNUSED_RESULT;
+@@ -403,11 +411,9 @@ static CURLcode ossl_certchain(struct Cu
+     result = CURLE_OUT_OF_MEMORY;
+ 
+   for(i = 0; !result && (i < (int)numcerts); i++) {
+-    ASN1_INTEGER *num;
+-    const unsigned char *numdata;
+     X509 *x = sk_X509_value(sk, (ossl_valsize_t)i);
+     EVP_PKEY *pubkey = NULL;
+-    int j;
++    size_t j;
+     const ASN1_BIT_STRING *psig = NULL;
+ 
+     X509_NAME_print_ex(mem, X509_get_subject_name(x), 0, XN_FLAG_ONELINE);
+@@ -425,12 +431,15 @@ static CURLcode ossl_certchain(struct Cu
+     if(result)
+       break;
+ 
+-    num = X509_get_serialNumber(x);
+-    if(ASN1_STRING_type(num) == V_ASN1_NEG_INTEGER)
+-      BIO_puts(mem, "-");
+-    numdata = ASN1_STRING_get0_data(num);
+-    for(j = 0; j < ASN1_STRING_length(num); j++)
+-      BIO_printf(mem, "%02x", numdata[j]);
++    {
++      ASN1_INTEGER *num = X509_get_serialNumber(x);
++      const unsigned char *numdata = ASN1_STRING_get0_data(num);
++      const size_t numlen = ASN1_STRING_get_length(num);
++      if(ASN1_STRING_type(num) == V_ASN1_NEG_INTEGER)
++        BIO_puts(mem, "-");
++      for(j = 0; j < numlen; j++)
++        BIO_printf(mem, "%02x", numdata[j]);
++    }
+     result = push_certinfo(data, mem, "Serial Number", i);
+     if(result)
+       break;
+@@ -628,7 +637,8 @@ static CURLcode ossl_certchain(struct Cu
+ 
+     if(!result && psig) {
+       const unsigned char *psigdata = ASN1_STRING_get0_data(psig);
+-      for(j = 0; j < ASN1_STRING_length(psig); j++)
++      const size_t psiglen = ASN1_STRING_get_length(psig);
++      for(j = 0; j < psiglen; j++)
+         BIO_printf(mem, "%02x:", psigdata[j]);
+       result = push_certinfo(data, mem, "Signature", i);
+     }
+@@ -2349,7 +2359,7 @@ static CURLcode ossl_verifyhost(struct C
+       if(check->type == target) {
+         /* get data and length */
+         const char *altptr = (const char *)ASN1_STRING_get0_data(check->d.ia5);
+-        size_t altlen = (size_t) ASN1_STRING_length(check->d.ia5);
++        size_t altlen = ASN1_STRING_get_length(check->d.ia5);
+ 
+         switch(target) {
+         case GEN_DNS: /* name/pattern comparison */
+@@ -2408,7 +2418,7 @@ static CURLcode ossl_verifyhost(struct C
+        distinguished one to get the most significant one. */
+     int i = -1;
+     unsigned char *cn = NULL;
+-    int cnlen = 0;
++    size_t cnlen = 0;
+     bool free_cn = FALSE;
+ 
+     /* The following is done because of a bug in 0.9.6b */
+@@ -2433,15 +2443,19 @@ static CURLcode ossl_verifyhost(struct C
+          conditional in the future when OpenSSL has been fixed. */
+       if(tmp) {
+         if(ASN1_STRING_type(tmp) == V_ASN1_UTF8STRING) {
+-          cnlen = ASN1_STRING_length(tmp);
++          cnlen = ASN1_STRING_get_length(tmp);
+           cn = (unsigned char *)CURL_UNCONST(ASN1_STRING_get0_data(tmp));
+         }
+         else { /* not a UTF8 name */
+-          cnlen = ASN1_STRING_to_UTF8(&cn, tmp);
++          const int utf8len = ASN1_STRING_to_UTF8(&cn, tmp);
++          if(utf8len < 0)
++            cnlen = 0;
++          else
++            cnlen = (size_t)utf8len;
+           free_cn = TRUE;
+         }
+ 
+-        if((cnlen <= 0) || !cn)
++        if((cnlen == 0) || !cn)
+           result = CURLE_OUT_OF_MEMORY;
+         else if((size_t)cnlen != strlen((char *)cn)) {
+           /* there was a terminating zero before the end of string, this
+@@ -2462,12 +2476,13 @@ static CURLcode ossl_verifyhost(struct C
+     }
+     else if(!Curl_cert_hostcheck((const char *)cn, cnlen,
+                                  peer->hostname, hostlen)) {
+-      failf(data, "SSL: certificate subject name '%s' does not match "
+-            "target hostname '%s'", cn, peer->dispname);
++      failf(data, "SSL: certificate subject name '%.*s' does not match "
++            "target hostname '%s'", (int)cnlen, cn,
++            peer->dispname);
+       result = CURLE_PEER_FAILED_VERIFICATION;
+     }
+     else {
+-      infof(data, " common name: %s (matched)", cn);
++      infof(data, " common name: %.*s (matched)", (int)cnlen, cn);
+     }
+     if(free_cn)
+       OPENSSL_free(cn);

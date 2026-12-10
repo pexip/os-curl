@@ -32,3 +32,7 @@ CVE-2026-92392.patch
 
 pexip-fix-socket-already-connected-handling.patch
 pexip-skip-bad-tests.patch
+pexip_backport_d9c2c64337c6e48d6b4130af1dd549be6444a795_const.diff
+pexip_backport_aec9e6d608e44572bd05b4450cb38ce50a6ce195_x509.diff
+pexip_backport_608f5dd4557b449d9ece5aa193a4b89ac3760422_asn1_string.diff
+pexip_backport_978cce12adb7251b48a9dfa03a817df83f15cfaf_asn1_string.diff
